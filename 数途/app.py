@@ -13,7 +13,12 @@ st.set_page_config(
 DATA = Path(__file__).parent / "data"
 courses = pd.read_csv(DATA / "courses.csv", encoding="utf-8-sig")
 jobs = pd.read_csv(DATA / "jobs.csv", encoding="utf-8-sig")
-DIMS = [c for c in courses.columns if c not in ["课程", "类别"]]
+TRI_PATH = DATA / "jobs_tri_city.csv"
+tri = pd.read_csv(TRI_PATH, encoding="utf-8-sig") if TRI_PATH.exists() else pd.DataFrame()
+DIMS = [c for c in courses.columns if c not in ["课程", "类别", "学分"]]
+if "学分" not in courses.columns:
+    courses["学分"] = 0
+courses["学分"] = pd.to_numeric(courses["学分"], errors="coerce").fillna(0)
 
 try:
     import plotly.graph_objects as go
@@ -108,6 +113,7 @@ html, body, [class*="css"] {
     line-height: 1.2;
     font-weight: 800;
     letter-spacing: -.02em;
+    color: #ffffff !important;
 }
 
 .hero p {
@@ -343,18 +349,30 @@ def style_figure(fig, height=420):
 # 数据逻辑
 # =========================================================
 PREREQ = {
+    # 分析 / 代数
+    "复变函数": ["数学分析"],
+    "实变函数": ["数学分析"],
+    "抽象代数": ["高等代数"],
+    "最优化方法": ["数学分析", "高等代数"],
+    # 概率统计
+    "随机过程": ["概率论"],
     "数理统计": ["概率论"],
+    "多元统计分析": ["数理统计"],
+    "回归分析": ["数理统计"],
+    "时间序列分析": ["数理统计"],
+    "抽样调查": ["概率论"],
+    "金融数学": ["概率论"],
+    # 运算 / 建模
     "数值分析": ["数学分析", "高等代数"],
     "运筹学": ["高等代数"],
+    "图论": ["离散数学"],
     "数学建模": ["数学分析", "高等代数", "概率论"],
+    # 计算机
+    "数据结构与算法": ["离散数学", "Python程序设计"],
+    "数据库原理": ["数据结构与算法"],
     "机器学习": ["概率论", "数理统计", "Python程序设计"],
     "深度学习": ["机器学习"],
-    "时间序列分析": ["概率论", "数理统计"],
-    "回归分析": ["概率论", "数理统计"],
-    "图论": ["离散数学"],
-    "实变函数": ["数学分析"],
-    "复变函数": ["数学分析"],
-    "数据库原理": ["数据结构"],
+    "数据可视化": ["Python程序设计"],
 }
 
 SKILL_MAP = {
@@ -367,7 +385,7 @@ SKILL_MAP = {
     "数值分析": ["数值计算", "数值方法", "科学计算"],
     "运筹学": ["运筹优化", "线性规划", "最优化方法"],
     "数学建模": ["数学建模", "模型构建", "MATLAB"],
-    "数据结构": ["数据结构", "算法设计", "复杂度分析"],
+    "数据结构与算法": ["数据结构", "算法设计", "复杂度分析"],
     "Python程序设计": ["Python", "编程能力", "数据处理"],
     "数据库原理": ["SQL", "数据库设计", "MySQL"],
     "机器学习": ["机器学习", "数据挖掘", "sklearn"],
@@ -378,6 +396,13 @@ SKILL_MAP = {
     "离散数学": ["离散数学", "组合数学"],
     "复变函数": ["复变函数", "复分析"],
     "实变函数": ["实变函数", "测度论"],
+    "抽象代数": ["抽象代数", "群环域", "代数结构"],
+    "随机过程": ["随机过程", "马尔可夫链", "布朗运动"],
+    "多元统计分析": ["多元统计", "主成分分析", "聚类分析"],
+    "抽样调查": ["抽样设计", "问卷设计", "调查分析"],
+    "金融数学": ["金融数学", "期权定价", "风险度量"],
+    "数据可视化": ["数据可视化", "Tableau", "ECharts"],
+    "数学教学论": ["教学设计", "课程讲授", "教育测量"],
 }
 
 with st.sidebar:
@@ -406,14 +431,37 @@ with st.sidebar:
     st.caption("0 = 完全没学过，3 = 熟练掌握")
     self_rating = {d: st.slider(d, 0, 3, 1) for d in DIMS}
 
-stu_df = courses[courses["课程"].isin(selected)][DIMS].fillna(0)
-course_score = (
-    stu_df.to_numpy(dtype=float).max(axis=0)
-    if len(stu_df) > 0
-    else np.zeros(len(DIMS))
-)
+    st.divider()
+    st.header("计分口径")
+    score_mode = st.radio(
+        "已修课程怎么折算成能力",
+        ["最高水平", "学分加权"],
+        help="最高水平：取该维度的最高编码；学分加权：按学分对这些课程的编码加权平均。",
+    )
+
+def course_ability(sel, mode):
+    """把已修课程折算成 9 维能力（0—3）。
+
+    最高水平：取这些课程在该维度上的最高编码（学过即达到该水平）。
+    学分加权：按学分加权平均，6 学分的数学分析比 2 学分的实验课权重更高。
+    """
+    base = courses[courses["课程"].isin(sel)]
+    if base.empty:
+        return np.zeros(len(DIMS))
+    mat = base[DIMS].to_numpy(dtype=float)
+    if mode == "最高水平":
+        return mat.max(axis=0)
+    w = base["学分"].to_numpy(dtype=float)
+    out = np.zeros(len(DIMS))
+    for j in range(len(DIMS)):
+        mask = mat[:, j] > 0
+        if mask.any() and w[mask].sum() > 0:
+            out[j] = float(np.dot(w[mask], mat[mask, j]) / w[mask].sum())
+    return out
+
+
 self_arr = np.array([self_rating[d] for d in DIMS], dtype=float)
-stu = np.clip(np.maximum(course_score, self_arr), 0, 3)
+stu = np.clip(np.maximum(course_ability(selected, score_mode), self_arr), 0, 3)
 
 
 def calc_score(need, ability):
@@ -426,6 +474,115 @@ def calc_score(need, ability):
 def calc_gap(need, ability):
     w = np.array(need, dtype=float)
     return int(np.sum(np.maximum(w - ability, 0) > 0))
+
+TERM_ORDER = ["大三上", "大三下", "大四上", "大四下"]
+
+
+@st.cache_data(show_spinner=False)
+def plan_schedule(selected: tuple, self_rating_vals: tuple, job_name: str,
+                  cap: int, start_term: str, mode: str = "最高水平") -> pd.DataFrame:
+    """把补修课排进学期：一步前瞻 + 先修约束。
+
+    纯贪心只看“这门课这学期能提多少分”，被先修卡住的高价值课程（比如机器学习）
+    会一直被跳过，最后系统说“已无可提升的课”，其实换个顺序能拿到更多分。
+    这里对每个候选做一步前瞻：先把它排进去，再把剩余学期按边际增益排完，
+    用最终匹配度来比较 —— 能解锁后续好课的课会被优先选中。
+    """
+    sel = list(selected)
+    need = jobs.loc[jobs["岗位"] == job_name, DIMS].to_numpy(dtype=float)[0]
+    total_w = float(np.sum(need) * 3)
+    if total_w <= 0:
+        return pd.DataFrame()
+
+    cand = courses[(~courses["课程"].isin(sel)) & (courses["类别"] != "综合实践")]
+    names = cand["课程"].tolist()
+    vecs = cand[DIMS].to_numpy(dtype=float)
+    pre = {n: list(PREREQ.get(n, [])) for n in names}
+
+    ability = np.clip(
+        np.maximum(course_ability(sel, mode), np.array(self_rating_vals, dtype=float)),
+        0,
+        3,
+    )
+
+    def step(i, ab):
+        new = np.clip(np.maximum(ab, vecs[i]), 0, 3)
+        return float(np.dot(need, new - ab) / total_w * 100.0), new
+
+    def raw(ab):
+        return float(np.dot(need, ab) / total_w * 100.0)
+
+    def rollout(ab, taken, start_i, slots_left):
+        """从当前状态出发，剩余学期按边际增益排完，返回最终（未封顶）匹配度。"""
+        ab = ab.copy()
+        base = set(taken)
+        for t in range(start_i, len(TERM_ORDER)):
+            budget = slots_left if t == start_i else cap
+            picks = []
+            while len(picks) < budget:
+                best, best_g = None, 1e-9
+                for i, n in enumerate(names):
+                    if n in base or n in picks:
+                        continue
+                    if any(p not in base for p in pre[n]):
+                        continue
+                    g, _ = step(i, ab)
+                    if g > best_g:
+                        best, best_g = i, g
+                if best is None:
+                    break
+                picks.append(names[best])
+                ab = step(best, ab)[1]
+            base.update(picks)
+        return raw(ab)
+
+    taken = set(sel)
+    rows = []
+    for t in range(TERM_ORDER.index(start_term), len(TERM_ORDER)):
+        before = min(raw(ability), 100.0)
+        term_base = set(taken)          # 同一年级内不能用本学期刚选的课当先修
+        picked = []
+        while len(picked) < cap:
+            best, best_val = None, -1.0
+            for i, n in enumerate(names):
+                if n in term_base or n in picked:
+                    continue
+                if any(p not in term_base for p in pre[n]):
+                    continue
+                gain, ab2 = step(i, ability)
+                if gain <= 1e-9:
+                    continue
+                value = rollout(ab2, term_base | {n}, t, cap - len(picked) - 1)
+                if value > best_val:
+                    best, best_val = i, value
+            if best is None:
+                break
+            ability = step(best, ability)[1]
+            picked.append(names[best])
+
+        if picked:
+            taken.update(picked)
+            after = min(raw(ability), 100.0)
+            rows.append({
+                "学期": TERM_ORDER[t],
+                "课程": "、".join(picked),
+                "门数": len(picked),
+                "本期提升": round(after - before, 1),
+                "累计匹配度": round(after, 1),
+            })
+        else:
+            selectable = [
+                n for n in names
+                if n not in term_base and all(p in term_base for p in pre[n])
+            ]
+            rows.append({
+                "学期": TERM_ORDER[t],
+                "课程": "（先修课未满足，跳过）" if not selectable else "（已无可再提升的补修课）",
+                "门数": 0,
+                "本期提升": 0.0,
+                "累计匹配度": round(before, 1),
+            })
+    return pd.DataFrame(rows)
 
 
 # =========================================================
@@ -449,6 +606,170 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+# =========================================================
+# 需求侧：三城数学类岗位结构
+# =========================================================
+tri_stats = None
+
+if len(tri) > 0:
+    section_header(
+        "需求侧：三城数学类岗位结构",
+        "三地人社局公开招聘公告中的数学类专业岗位，用于观察真实需求结构。",
+    )
+
+    dedup = st.checkbox("剔除完全重复的记录", value=True, key="tri_dedup")
+    tdf = (tri.drop_duplicates() if dedup else tri).copy()
+    tdf["招聘人数"] = pd.to_numeric(tdf["招聘人数"], errors="coerce").fillna(0)
+
+    teach_share = float((tdf["方向"] == "教学/教师").mean() * 100)
+    algo_share = float((tdf["方向"] == "数据/算法/AI").mean() * 100)
+    bj_share = float((tdf["城市"] == "北京").mean() * 100)
+    dates = f"{tdf['发布日期'].min()} 至 {tdf['发布日期'].max()}"
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("岗位条数", f"{len(tdf):,}")
+    m2.metric("招聘人数", f"{int(tdf['招聘人数'].sum()):,}")
+    m3.metric("教学/教师占比", f"{teach_share:.1f}%")
+    m4.metric("数据/算法/AI 占比", f"{algo_share:.1f}%")
+
+    tri_stats = {
+        "n_raw": len(tri),
+        "n": len(tdf),
+        "hire": int(tdf["招聘人数"].sum()),
+        "teach": teach_share,
+        "algo": algo_share,
+        "bj": bj_share,
+        "dates": dates,
+    }
+
+    if HAS_PLOTLY:
+        DIR_COLORS = {
+            "教学/教师": "#2563eb",
+            "统计/审计": "#7c3aed",
+            "管理/行政": "#0ea5e9",
+            "数据/算法/AI": "#f59e0b",
+            "科研": "#10b981",
+            "其他": "#94a3b8",
+        }
+        left, right = st.columns([1.1, 0.9], gap="large")
+
+        with left:
+            with st.container(border=True):
+                st.markdown("#### 城市 × 岗位方向")
+                mode = st.radio(
+                    "数值口径",
+                    ["占比（%）", "绝对数量"],
+                    horizontal=True,
+                    label_visibility="collapsed",
+                )
+                ct = tdf.groupby(["城市", "方向"]).size().unstack(fill_value=0)
+                if mode == "占比（%）":
+                    data = (ct.div(ct.sum(axis=1), axis=0) * 100).round(1)
+                    y_title = "占比（%）"
+                else:
+                    data = ct
+                    y_title = "岗位条数"
+                fig = go.Figure()
+                for d in data.columns:
+                    fig.add_bar(
+                        x=[str(c) for c in data.index],
+                        y=data[d].tolist(),
+                        name=d,
+                        marker_color=DIR_COLORS.get(d, "#94a3b8"),
+                    )
+                fig.update_layout(barmode="stack", yaxis_title=y_title, xaxis_title="")
+                if mode == "占比（%）":
+                    fig.update_layout(yaxis=dict(range=[0, 100]))
+                style_figure(fig, height=380)
+                fig.update_layout(
+                    legend=dict(orientation="h", yanchor="top", y=-0.14, x=0,
+                                font=dict(size=11)),
+                    margin=dict(l=24, r=24, t=28, b=80),
+                )
+                st.plotly_chart(
+                    fig, use_container_width=True, config={"displayModeBar": False}
+                )
+
+        with right:
+            with st.container(border=True):
+                st.markdown("#### 各城市学历结构")
+                # “研究生（硕士及以上）”与“硕士”语义重叠，展示时合并
+                edu_src = tdf["学历要求"].replace({"研究生（硕士及以上）": "硕士"})
+                edu = (
+                    tdf.assign(学历=edu_src)
+                    .groupby(["城市", "学历"])
+                    .size()
+                    .unstack(fill_value=0)
+                )
+                pct = (edu.div(edu.sum(axis=1), axis=0) * 100).round(1)
+                order = [c for c in ["大专", "本科", "硕士", "博士", "未注明"] if c in pct.columns]
+                order += [c for c in pct.columns if c not in order]
+                pct = pct[order]
+                EDU_COLORS = {
+                    "大专": "#94a3b8", "本科": "#38bdf8", "硕士": "#2563eb",
+                    "博士": "#7c3aed", "未注明": "#cbd5e1",
+                }
+                fig2 = go.Figure()
+                for e in pct.columns:
+                    fig2.add_bar(
+                        x=[str(c) for c in pct.index],
+                        y=pct[e].tolist(),
+                        name=e,
+                        marker_color=EDU_COLORS.get(e, "#94a3b8"),
+                    )
+                fig2.update_layout(
+                    barmode="stack",
+                    yaxis_title="占比（%）",
+                    yaxis=dict(range=[0, 100]),
+                    xaxis_title="",
+                )
+                style_figure(fig2, height=380)
+                fig2.update_layout(
+                    legend=dict(orientation="h", yanchor="top", y=-0.14, x=0,
+                                font=dict(size=11)),
+                    margin=dict(l=24, r=24, t=28, b=80),
+                )
+                st.plotly_chart(
+                    fig2, use_container_width=True, config={"displayModeBar": False}
+                )
+
+        with st.container(border=True):
+            st.markdown("#### 各方向岗位占比")
+            cnt = tdf["方向"].value_counts()
+            fig3 = go.Figure(
+                go.Bar(
+                    x=cnt.values.tolist()[::-1],
+                    y=cnt.index.tolist()[::-1],
+                    orientation="h",
+                    marker_color=[DIR_COLORS.get(d, "#94a3b8") for d in cnt.index[::-1]],
+                    text=[f"{v}（{v / len(tdf) * 100:.1f}%）" for v in cnt.values.tolist()[::-1]],
+                    textposition="outside",
+                    cliponaxis=False,
+                )
+            )
+            fig3.update_layout(xaxis_title="岗位条数", showlegend=False)
+            style_figure(fig3, height=300)
+            fig3.update_layout(xaxis=dict(range=[0, max(cnt.values) * 1.30]))
+            st.plotly_chart(fig3, use_container_width=True, config={"displayModeBar": False})
+
+    st.markdown(
+        f'''
+        <div class="job-banner">
+            <div class="job-title">这一组数据说明了两件事</div>
+            <div class="job-meta">
+                ① 岗位高度集中在教育赛道：教学/教师占 {teach_share:.1f}%，
+                数据/算法/AI 仅 {algo_share:.1f}%，与“数学=算法岗”的公众印象存在明显偏差。<br>
+                ② 样本城市分布不均：北京占 {bj_share:.1f}%，
+                比较三城差异时需要说明抽样代表性，或按城市加权后再下结论。
+            </div>
+        </div>
+        ''',
+        unsafe_allow_html=True,
+    )
+
+
+    st.caption(f"数据来源：三地人社局公开招聘公告（notice_url 可回溯），发布日期 {dates}。")
 
 # =========================================================
 # 岗位匹配
@@ -637,6 +958,16 @@ st.progress(
     text=f"综合匹配度 {score:.1f}%",
 )
 
+_alt_mode = "学分加权" if score_mode == "最高水平" else "最高水平"
+_alt_score = calc_score(
+    need, np.clip(np.maximum(course_ability(selected, _alt_mode), self_arr), 0, 3)
+)
+st.caption(
+    f"口径敏感性：当前按「{score_mode}」折算（{score:.1f} 分）；"
+    f"同一份选课若改用「{_alt_mode}」，匹配度为 {_alt_score:.1f} 分"
+    f"（相差 {_alt_score - score:+.1f} 分）。"
+)
+
 # =========================================================
 # 能力诊断
 # =========================================================
@@ -712,7 +1043,9 @@ with col2:
 
             st.markdown("**推荐补修课程**")
             for dim in gap_df["能力维度"].tolist():
-                sug = courses[courses[dim] > 0]["课程"].tolist()[:3]
+                sug = courses[
+                    (courses[dim] > 0) & (~courses["课程"].isin(selected))
+                ].sort_values(dim, ascending=False)["课程"].tolist()[:3]
                 if sug:
                     st.markdown(
                         f"**{dim}**  \n" + " ".join(f"`{s}`" for s in sug)
@@ -734,7 +1067,9 @@ if len(gap_df) == 0:
 else:
     w = need
     total_w = np.sum(w * 3)
-    candidates = courses[~courses["课程"].isin(selected)].copy()
+    candidates = courses[
+        (~courses["课程"].isin(selected)) & (courses["类别"] != "综合实践")
+    ].copy()
 
     path_rows = []
     sim_ability = stu.copy()
@@ -770,9 +1105,13 @@ else:
             hide_index=True,
             column_config={
                 "匹配度提升": st.column_config.NumberColumn(
-                    "匹配度提升", format="+%.1f 分"
+                    "单修提升（分）", format="+%.1f 分"
                 )
             },
+        )
+        st.caption(
+            "「单修提升」按只修这一门课计算；同时修多门时重叠的能力不会重复计分，"
+            "所以几门课的提升不能直接相加。"
         )
 
     top3 = path_df.head(3)["课程"].tolist()
@@ -856,6 +1195,9 @@ section_header(
     "根据目标岗位的能力缺口，自动把推荐课程排进未来学期，考虑先修关系和每学期选课上限。",
 )
 
+sched_df = pd.DataFrame()
+final_score = score
+
 if len(gap_df) == 0:
     st.success("当前能力已满足岗位要求，无需额外排课！")
 else:
@@ -866,84 +1208,46 @@ else:
         index=0,
     )
 
-    w = need
-    total_w = np.sum(w * 3)
-    candidates = courses[~courses["课程"].isin(selected)].copy()
-    sim_ability = stu.copy()
+    sched_df = plan_schedule(
+        tuple(selected),
+        tuple(self_rating[d] for d in DIMS),
+        job_name,
+        max_per_term,
+        start_term,
+        score_mode,
+    )
 
-    course_gain = {}
-    for _, c in candidates.iterrows():
-        cvec = c[DIMS].to_numpy(dtype=float)
-        new_ability = np.clip(np.maximum(sim_ability, cvec), 0, 3)
-        gain = np.sum(w * (new_ability - sim_ability)) / total_w * 100
-        course_gain[c["课程"]] = round(gain, 1)
-
-    scheduled = set()
-    schedule = []
-    term_order = ["大三上", "大三下", "大四上", "大四下"]
-    start_idx = term_order.index(start_term)
-    current_term_idx = start_idx
-
-    remaining = [
-        c for c in candidates["课程"].tolist() if course_gain[c] > 0
-    ]
-
-    while remaining and current_term_idx < len(term_order):
-        term = term_order[current_term_idx]
-        term_courses = []
-
-        selectable = []
-        for c in remaining:
-            prereqs = PREREQ.get(c, [])
-            if all(p in selected or p in scheduled for p in prereqs):
-                selectable.append(c)
-
-        selectable.sort(key=lambda x: course_gain[x], reverse=True)
-        term_courses = selectable[:max_per_term]
-
-        if term_courses:
-            for c in term_courses:
-                scheduled.add(c)
-                remaining.remove(c)
-                cvec = courses[courses["课程"] == c][DIMS].to_numpy(dtype=float)[0]
-                sim_ability = np.clip(np.maximum(sim_ability, cvec), 0, 3)
-
-            schedule.append(
-                {
-                    "学期": term,
-                    "课程": "、".join(term_courses),
-                    "门数": len(term_courses),
-                    "累计提升": "+%.1f 分"
-                    % sum(course_gain[c] for c in term_courses),
-                }
-            )
-        else:
-            schedule.append(
-                {
-                    "学期": term,
-                    "课程": "（先修课未满足，跳过）",
-                    "门数": 0,
-                    "累计提升": "—",
-                }
-            )
-
-        current_term_idx += 1
-
-    if schedule:
-        sched_df = pd.DataFrame(schedule)
-
+    if sched_df.empty:
+        st.warning("没有可安排的补修课，可能已没有提升空间")
+    else:
         with st.container(border=True):
             st.dataframe(
                 sched_df,
                 use_container_width=True,
                 hide_index=True,
+                column_config={
+                    "本期提升": st.column_config.NumberColumn(
+                        "本期提升（分）", format="+%.1f"
+                    ),
+                    "累计匹配度": st.column_config.NumberColumn(
+                        "累计匹配度（分）", format="%.1f"
+                    ),
+                },
             )
+        st.caption(
+            "排课使用一步前瞻：每门课不只看本学期能提多少分，"
+            "还会评估它能否解锁后续更高价值的课程。"
+        )
 
-        final_ability = sim_ability
-        final_score = calc_score(need, final_ability)
+        final_score = float(sched_df["累计匹配度"].iloc[-1])
         st.success(
-            "按此规划修完所有课程后，匹配度预计从 %.1f 分 提升到 %.1f 分（+%.1f 分）"
-            % (score, final_score, round(final_score - score, 1))
+            "按此规划修完 %d 门课后，匹配度预计从 %.1f 分 提升到 %.1f 分（+%.1f 分）"
+            % (
+                int(sched_df["门数"].sum()),
+                score,
+                final_score,
+                round(final_score - score, 1),
+            )
         )
 
         csv_data = sched_df.to_csv(index=False).encode("utf-8-sig")
@@ -954,29 +1258,238 @@ else:
             mime="text/csv",
             use_container_width=True,
         )
+
+# =========================================================
+# 诊断报告
+# =========================================================
+def _bar(value, total, color="#2563eb"):
+    """报告里的迷你条形：value/total 的百分比。"""
+    pct = 0.0 if total <= 0 else max(0.0, min(100.0, float(value) / float(total) * 100))
+    return (
+        f'<div class="mbar"><span style="width:{pct:.0f}%;background:{color}"></span></div>'
+    )
+
+
+def build_report(sel, job_name, need, stu, gaps, sched, score, final, tri_stats, mode):
+    """生成可打印的单页 HTML 报告（浏览器直接打印即可转 PDF）。"""
+    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+
+    course_rows = ""
+    for n in sel:
+        row = courses[courses["课程"] == n].iloc[0]
+        covered = [
+            d for d in DIMS if row[d] > 0 and need[DIMS.index(d)] > 0
+        ]
+        course_rows += (
+            f"<tr><td>{n}</td><td class='c'>{row['类别']}</td>"
+            f"<td>{'、'.join(covered) if covered else '—'}</td></tr>"
+        )
+
+    gap_rows = ""
+    for _, r in gaps.iterrows():
+        dim = r["能力维度"]
+        i = DIMS.index(dim)
+        sug = courses[(courses[dim] > 0) & (~courses["课程"].isin(sel))].sort_values(
+            dim, ascending=False
+        )["课程"].tolist()[:2]
+        gap_rows += (
+            f"<tr><td>{dim}</td>"
+            f"<td class='c'>{need[i]:.0f}</td>"
+            f"<td class='c'>{stu[i]:.0f}</td>"
+            f"<td class='c'>{r['缺口']:.1f}</td>"
+            f"<td class='c'>{'、'.join(sug) if sug else '—'}</td></tr>"
+        )
+    if not gap_rows:
+        gap_rows = "<tr><td colspan='5' class='c'>当前没有任何能力缺口</td></tr>"
+
+    path_block = ""
+    if sched is not None and len(sched) > 0:
+        rows = "".join(
+            f"<tr><td class='c'>{r['学期']}</td><td>{r['课程']}</td>"
+            f"<td class='c'>{int(r['门数'])}</td>"
+            f"<td class='c'>+{r['本期提升']:.1f}</td>"
+            f"<td class='c'>{r['累计匹配度']:.1f}</td></tr>"
+            for _, r in sched.iterrows()
+        )
+        path_block = f"""
+        <h2>三、补修路径</h2>
+        <table><tr><th class="c">学期</th><th>课程</th><th class="c">门数</th>
+        <th class="c">本期提升</th><th class="c">累计匹配度</th></tr>{rows}</table>
+        <p class="note">排课考虑先修关系与每学期选课上限，并使用一步前瞻，避免把同一份能力重复计分。</p>
+        """
     else:
-        st.warning("没有可安排的课程，请检查选课条件")
+        path_block = (
+            "<h2>三、补修路径</h2>"
+            "<p class='note'>当前能力已满足该岗位要求，无需安排补修课程。</p>"
+        )
 
-# =========================================================
-# 导出诊断报告
-# =========================================================
-section_header("导出诊断报告", "将当前岗位的能力缺口导出为 CSV，方便复盘或与老师沟通。")
+    demand_block = ""
+    if tri_stats:
+        demand_block = f"""
+        <h2>四、需求侧背景</h2>
+        <div class="box">
+            <div class="b"><b>{tri_stats["n"]:,}</b><span>有效岗位条数</span></div>
+            <div class="b"><b>{tri_stats["teach"]:.1f}%</b><span>教学/教师岗位占比</span></div>
+            <div class="b"><b>{tri_stats["algo"]:.1f}%</b><span>数据/算法/AI 占比</span></div>
+            <div class="b"><b>{tri_stats["bj"]:.1f}%</b><span>北京样本占比</span></div>
+        </div>
+        <p class="note">数据来源：三地人社局公开招聘公告（公告链接可回溯），发布日期
+        {tri_stats["dates"]}。原始记录 {tri_stats["n_raw"]:,} 条，剔除完全重复后
+        {tri_stats["n"]:,} 条。样本城市分布不均，跨城市比较需谨慎。</p>
+        """
 
-if len(gap_df) > 0:
-    report_df = gap_df.copy()
-    report_df.insert(0, "目标岗位", job_name)
-    csv_data = report_df.to_csv(index=False).encode("utf-8-sig")
+    css = """
+    <style>
+     body{font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+       color:#142B48;max-width:900px;margin:36px auto;padding:0 22px;line-height:1.75}
+     h2{font-size:15px;margin:26px 0 10px;border-left:4px solid #2563eb;padding-left:9px}
+     table{width:100%;border-collapse:collapse;font-size:12px;margin:8px 0}
+     th{background:#142B48;color:#fff;font-weight:600;padding:7px 9px;text-align:left}
+     td{border-bottom:1px solid #E6EAF2;padding:6px 9px;vertical-align:middle}
+     td.c,th.c{text-align:center}
+     .hd{background:linear-gradient(120deg,#0f2a6b,#1d4ed8 55%,#7c3aed);color:#fff;
+       border-radius:12px;padding:22px 26px}
+     .hd h1{margin:0 0 6px;font-size:22px}
+     .hd div{font-size:12px;opacity:.85;line-height:1.9}
+     .box{display:flex;gap:10px;margin:14px 0}
+     .b{flex:1;border:1px solid #E6EAF2;border-radius:8px;padding:11px 13px}
+     .b b{display:block;font-size:21px;color:#2563eb}
+     .b span{font-size:11px;color:#64748B}
+     .note{background:#F5F7FA;border:1px solid #E6EAF2;border-radius:8px;
+       padding:12px 16px;font-size:11.5px;color:#475569;line-height:1.8}
+     .mbar{background:#EEF3FB;border-radius:99px;height:7px;width:100%;overflow:hidden}
+     .mbar span{display:block;height:7px;border-radius:99px}
+     @media print{ body{margin:0} .hd{-webkit-print-color-adjust:exact;print-color-adjust:exact} }
+    </style>
+    """
 
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>数途诊断报告 · {job_name}</title>{css}</head><body>
+<div class="hd">
+  <h1>数途 · 数学类专业能力—岗位匹配诊断报告</h1>
+  <div>目标岗位：{job_name}　｜　生成日期：{today}　｜　已修课程：{len(sel)} 门<br>
+  能力模型：{len(DIMS)} 个维度 × 0—3 级编码　｜　计分口径：{mode}　｜
+  匹配度 = Σ(需求权重 × 能力) ÷ Σ(需求权重 × 3)</div>
+</div>
+<div class="box">
+  <div class="b"><b>{score:.1f}%</b><span>当前匹配度</span></div>
+  <div class="b"><b>{len(gaps)} 项</b><span>能力缺口</span></div>
+  <div class="b"><b>{len(sel)} 门</b><span>已修课程</span></div>
+  <div class="b"><b>{final:.1f}%</b><span>按规划补修后</span></div>
+</div>
+<h2>一、已修课程</h2>
+<table><tr><th>课程</th><th class="c">类别</th><th>与目标岗位相关的覆盖维度</th></tr>
+{course_rows or "<tr><td colspan='3' class='c'>尚未选择课程</td></tr>"}</table>
+<h2>二、能力覆盖与缺口</h2>
+<table><tr><th>能力维度</th><th class="c">岗位需求</th><th class="c">你的能力</th>
+<th class="c">缺口</th><th class="c">建议补修课程</th></tr>{gap_rows}</table>
+{path_block}
+{demand_block}
+<h2>五、方法与局限</h2>
+<div class="note">
+能力编码 0—3：0 未发现覆盖 / 1 间接涉及 / 2 有明确教学内容 / 3 明确教学且含实践训练。<br>
+已修课程按「{mode}」折算为能力：最高水平取该维度的最高编码，学分加权则按学分加权平均。<br>
+个人能力取「课程折算能力」与「自评能力」的较大值，反映课程供给与自我评估的综合水平。<br>
+本报告衡量的是<b>课程体系与岗位需求的匹配程度</b>，不是就业率预测，也不代表学生个人能力评价；
+不应以单一分数作为课程增删或个人选择的唯一依据。
+</div>
+</body></html>"""
+
+
+section_header("生成诊断报告", "生成可打印的单页 HTML 报告，浏览器里按 Ctrl+P 即可另存为 PDF。")
+
+r1, r2 = st.columns([1, 1], gap="small")
+with r1:
     st.download_button(
-        label="下载诊断报告（CSV）",
-        data=csv_data,
-        file_name="岗位匹配诊断_%s.csv" % job_name,
-        mime="text/csv",
+        "⬇ 下载诊断报告（HTML）",
+        build_report(
+            selected, job_name, need, stu, gap_df, sched_df, score, final_score,
+            tri_stats, score_mode,
+        ).encode("utf-8"),
+        file_name="数途诊断报告_%s.html" % job_name,
+        mime="text/html",
         use_container_width=True,
     )
-    st.caption("提示：CSV 可用 Excel 打开，中文不会乱码")
-else:
-    st.info("当前没有能力缺口，无需导出报告")
+with r2:
+    if len(gap_df) > 0:
+        report_df = gap_df.copy()
+        report_df.insert(0, "目标岗位", job_name)
+        st.download_button(
+            "⬇ 下载缺口明细（CSV）",
+            report_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="岗位匹配诊断_%s.csv" % job_name,
+            mime="text/csv",
+            use_container_width=True,
+        )
+    else:
+        st.caption("当前没有能力缺口，无需导出明细")
+
+st.caption(
+    "报告包含：已修课程、能力缺口表、补修路径、需求侧背景数据、方法与局限说明。"
+)
+
+# =========================================================
+# 数据来源与管理
+# =========================================================
+section_header("数据来源与管理", "数据可追溯是这套系统的底线。")
+
+d1, d2, d3 = st.columns(3, gap="small")
+with d1:
+    st.metric("课程库", f"{len(courses)} 门", f"{courses['类别'].nunique()} 个类别")
+with d2:
+    st.metric("目标岗位库", f"{len(jobs)} 个", f"{jobs['城市'].nunique()} 个城市")
+with d3:
+    st.metric("三城岗位公告", f"{len(tri):,} 条" if len(tri) else "—",
+              f"去重后 {tri_stats['n']:,} 条" if tri_stats else "未接入")
+
+left, right = st.columns([1.2, 1], gap="large")
+
+with left:
+    with st.container(border=True):
+        st.markdown("#### 版本与更新记录")
+        st.dataframe(
+            pd.DataFrame([
+                {"日期": "2026-11-27", "内容": "首版原型：课程—岗位匹配 + 学习路径", "操作": "系统"},
+                {"日期": "2026-12-02", "内容": "课程库扩至 30 门、岗位库扩至 15 个", "操作": "系统"},
+                {"日期": "2026-12-02", "内容": "接入三城人社局公开招聘公告 3855 条", "操作": "系统"},
+                {"日期": "2026-12-02", "内容": "排课改为一步前瞻，修复累计分超 100", "操作": "系统"},
+                {"日期": "2026-12-02", "内容": "新增 HTML 诊断报告与数据来源页", "操作": "系统"},
+            ]),
+            use_container_width=True,
+            hide_index=True,
+            height=220,
+        )
+
+with right:
+    with st.container(border=True):
+        st.markdown("#### 导出与合规")
+        st.download_button(
+            "⬇ 课程库 CSV",
+            courses.to_csv(index=False).encode("utf-8-sig"),
+            file_name="课程库.csv", mime="text/csv", use_container_width=True,
+        )
+        st.download_button(
+            "⬇ 岗位库 CSV",
+            jobs.to_csv(index=False).encode("utf-8-sig"),
+            file_name="岗位库.csv", mime="text/csv", use_container_width=True,
+        )
+        if len(tri):
+            st.download_button(
+                "⬇ 三城岗位明细 CSV",
+                tri.to_csv(index=False).encode("utf-8-sig"),
+                file_name="三城岗位明细.csv", mime="text/csv", use_container_width=True,
+            )
+
+st.markdown(
+    '<div class="note" style="margin-top:10px">'
+    '<b>数据来源</b>：课程与岗位能力编码为课题组依据公开培养方案与招聘公告整理；'
+    '三城岗位数据来自上海市、北京市、郑州市人社局公开招聘公告（notice_url 字段可逐条回溯）。<br>'
+    '<b>已知局限</b>：① 岗位样本以北京为主（约 91%），跨城市比较需加权或说明代表性；'
+    '② 能力编码由人工判定，尚未做双人独立编码与一致性检验；'
+    '③ 匹配度衡量的是课程体系覆盖度，不等于就业结果。'
+    '</div>',
+    unsafe_allow_html=True,
+)
 
 st.markdown(
     '<div class="footer">数途智能匹配系统 · 课程能力模型 × 岗位需求分析 × 学习路径规划</div>',
