@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 import pandas as pd
 import numpy as np
 from pathlib import Path
@@ -440,11 +440,7 @@ with st.sidebar:
     )
 
 def course_ability(sel, mode):
-    """把已修课程折算成 9 维能力（0—3）。
-
-    最高水平：取这些课程在该维度上的最高编码（学过即达到该水平）。
-    学分加权：按学分加权平均，6 学分的数学分析比 2 学分的实验课权重更高。
-    """
+    """把已修课程折算成 9 维能力（0—3）。"""
     base = courses[courses["课程"].isin(sel)]
     if base.empty:
         return np.zeros(len(DIMS))
@@ -481,13 +477,7 @@ TERM_ORDER = ["大三上", "大三下", "大四上", "大四下"]
 @st.cache_data(show_spinner=False)
 def plan_schedule(selected: tuple, self_rating_vals: tuple, job_name: str,
                   cap: int, start_term: str, mode: str = "最高水平") -> pd.DataFrame:
-    """把补修课排进学期：一步前瞻 + 先修约束。
-
-    纯贪心只看“这门课这学期能提多少分”，被先修卡住的高价值课程（比如机器学习）
-    会一直被跳过，最后系统说“已无可提升的课”，其实换个顺序能拿到更多分。
-    这里对每个候选做一步前瞻：先把它排进去，再把剩余学期按边际增益排完，
-    用最终匹配度来比较 —— 能解锁后续好课的课会被优先选中。
-    """
+    """把补修课排进学期（一步前瞻 + 先修约束）。"""
     sel = list(selected)
     need = jobs.loc[jobs["岗位"] == job_name, DIMS].to_numpy(dtype=float)[0]
     total_w = float(np.sum(need) * 3)
@@ -608,14 +598,15 @@ st.markdown(
 )
 
 # =========================================================
-# 需求侧：三城数学类岗位结构
+# 需求侧：各城市数学类岗位结构
 # =========================================================
 tri_stats = None
 
 if len(tri) > 0:
+    n_city = tri["城市"].nunique()
     section_header(
-        "需求侧：三城数学类岗位结构",
-        "三地人社局公开招聘公告中的数学类专业岗位，用于观察真实需求结构。",
+        f"需求侧：{n_city} 城数学类岗位结构",
+        f"{n_city} 地人社局公开招聘公告中的数学类专业岗位，用于观察真实需求结构。",
     )
 
     dedup = st.checkbox("剔除完全重复的记录", value=True, key="tri_dedup")
@@ -694,7 +685,6 @@ if len(tri) > 0:
         with right:
             with st.container(border=True):
                 st.markdown("#### 各城市学历结构")
-                # “研究生（硕士及以上）”与“硕士”语义重叠，展示时合并
                 edu_src = tdf["学历要求"].replace({"研究生（硕士及以上）": "硕士"})
                 edu = (
                     tdf.assign(学历=edu_src)
@@ -753,6 +743,61 @@ if len(tri) > 0:
             fig3.update_layout(xaxis=dict(range=[0, max(cnt.values) * 1.30]))
             st.plotly_chart(fig3, use_container_width=True, config={"displayModeBar": False})
 
+        with st.container(border=True):
+            st.markdown("#### 城市对比（北京单列）")
+            n_map = tdf["城市"].value_counts().to_dict()
+            cities = [c for c in n_map if c != "北京"]
+            has_bj = "北京" in n_map
+
+            ct2 = (tdf.groupby(["城市", "方向"]).size()
+                   .unstack(fill_value=0))
+            pct2 = (ct2.div(ct2.sum(axis=1), axis=0) * 100)
+
+            xs = [f"{c}（n={n_map[c]}）" for c in cities]
+            seq = list(cities)
+            if has_bj:
+                xs += ["", f"北京（n={n_map['北京']}）"]
+                seq += [None, "北京"]
+
+            fig4 = go.Figure()
+            for d in pct2.columns:
+                ys = [0 if c is None else float(pct2.loc[c, d]) for c in seq]
+                fig4.add_bar(x=xs, y=ys, name=d,
+                             marker_color=DIR_COLORS.get(d, "#94a3b8"))
+            fig4.update_layout(
+                barmode="stack",
+                yaxis_title="占比（%）",
+                yaxis=dict(range=[0, 100]),
+                xaxis_title="",
+            )
+            if has_bj:
+                fig4.add_shape(
+                    type="line", xref="x", yref="paper",
+                    x0=len(cities) - 0.5, x1=len(cities) - 0.5,
+                    y0=0, y1=1,
+                    line=dict(color="#dc2626", width=1.2, dash="dot"),
+                )
+                fig4.add_annotation(
+                    x=f"北京（n={n_map['北京']}）", y=1.06, yref="paper",
+                    text="北京单列（不参与城市间比较）", showarrow=False,
+                    font=dict(size=12, color="#dc2626"),
+                )
+            style_figure(fig4, height=360)
+            fig4.update_layout(
+                legend=dict(orientation="h", yanchor="top", y=-0.18, x=0,
+                            font=dict(size=11)),
+                margin=dict(l=24, r=24, t=52, b=92),
+            )
+            st.plotly_chart(fig4, use_container_width=True,
+                            config={"displayModeBar": False})
+            st.caption(
+                "北京样本量远大于其他城市（占 "
+                f"{tdf['城市'].value_counts(normalize=True).get('北京', 0)*100:.1f}%），"
+                "柱形看起来会和别的一样高，但**绝对条数差了几十倍**——"
+                "所以把它隔开单画，只用于看结构，不参与城市间数量比较。"
+                "括号内为该城市样本量，样本越小占比越不稳定。"
+            )
+
     st.markdown(
         f'''
         <div class="job-banner">
@@ -761,7 +806,7 @@ if len(tri) > 0:
                 ① 岗位高度集中在教育赛道：教学/教师占 {teach_share:.1f}%，
                 数据/算法/AI 仅 {algo_share:.1f}%，与“数学=算法岗”的公众印象存在明显偏差。<br>
                 ② 样本城市分布不均：北京占 {bj_share:.1f}%，
-                比较三城差异时需要说明抽样代表性，或按城市加权后再下结论。
+                比较城市差异时需要说明抽样代表性，或按城市加权后再下结论。
             </div>
         </div>
         ''',
@@ -769,7 +814,53 @@ if len(tri) > 0:
     )
 
 
-    st.caption(f"数据来源：三地人社局公开招聘公告（notice_url 可回溯），发布日期 {dates}。")
+    st.caption(f"数据来源：{n_city} 地人社局公开招聘公告（notice_url 可回溯），发布日期 {dates}。")
+
+# =========================================================
+# 代表性岗位样本（每个岗位类型留一条，城市尽量分散）
+# =========================================================
+REP_PATH = DATA / "jobs_representative.csv"
+if REP_PATH.exists():
+    rep = pd.read_csv(REP_PATH, encoding="utf-8-sig")
+    section_header(
+        "代表性岗位样本",
+        f"原始 741 个岗位名称归并为 {rep['岗位类型'].nunique()} 类，"
+        "每类只保留一条代表记录，并保证每个城市至少有一条。",
+    )
+
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        city_pick = st.multiselect(
+            "城市",
+            rep["城市"].unique().tolist(),
+            default=rep["城市"].unique().tolist(),
+            key="rep_city",
+        )
+    with c2:
+        dir_pick = st.multiselect(
+            "岗位方向",
+            rep["方向"].unique().tolist(),
+            default=rep["方向"].unique().tolist(),
+            key="rep_dir",
+        )
+
+    view = rep[rep["城市"].isin(city_pick) & rep["方向"].isin(dir_pick)]
+
+    st.dataframe(
+        view[["岗位类型", "城市", "招聘单位", "学历要求", "招聘人数", "该类型条数"]],
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "招聘人数": st.column_config.NumberColumn(format="%d 人"),
+            "该类型条数": st.column_config.NumberColumn("同类岗位条数", format="%d 条"),
+        },
+    )
+
+    st.caption(
+        "这张表回答的是「有哪些类型的岗位」，所以每类只留一条；"
+        "上面的结构分析（方向占比、学历分布）必须用全量记录，"
+        "两者口径不同，不能混用。"
+    )
 
 # =========================================================
 # 岗位匹配
